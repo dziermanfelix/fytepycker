@@ -10,37 +10,22 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libnss3 libgdk-pixbuf-2.0-0 libglib2.0-0 libx11-xcb1 libxcomposite1 libxrandr2 libasound2t64 libatk-bridge2.0-0 libatk1.0-0 libappindicator3-1 libnspr4 libxss1 libgbm1 libfontconfig1
-
-      - name: Install Python dependencies
-        run: |
-          pip install -r backend/requirements.txt
-
-      - name: Install Playwright browser
-        run: |
-          playwright install chromium
-          playwright install-deps chromium
-
-      - name: Create frontend/static (silence staticfiles warning)
-        run: mkdir -p frontend/static
-
-      - name: Run daily scrape
+      - name: Trigger scrape on the deployed app
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SECRET_KEY: ${{ secrets.SECRET_KEY }}
-          DEBUG: 'False'
-          REDIS_URL: ${{ secrets.REDIS_URL }}
+          SCRAPE_URL: ${{ secrets.SCRAPE_URL }}
+          SCRAPE_SECRET: ${{ secrets.SCRAPE_SECRET }}
         run: |
-          python manage.py migrate
-          python manage.py scrape_daily
+          if [ -z "$SCRAPE_URL" ] || [ -z "$SCRAPE_SECRET" ]; then
+            echo "Set the SCRAPE_URL and SCRAPE_SECRET repository secrets."
+            echo "SCRAPE_URL is the scrape endpoint, for example https://your-app.onrender.com/api/v1/ufc/scrape/"
+            echo "SCRAPE_SECRET must match the SCRAPE_SECRET env var on the deployed app."
+            exit 1
+          fi
+
+          for action in past upcoming live; do
+            echo "Scraping ${action}"
+            curl -fsS --retry 5 --retry-all-errors --retry-delay 20 --max-time 600 \
+              -H "X-Scrape-Token: ${SCRAPE_SECRET}" \
+              "${SCRAPE_URL}?action=${action}"
+            echo
+          done
