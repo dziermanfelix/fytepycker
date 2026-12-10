@@ -31,70 +31,34 @@ def _keep_missing_fight_reason(fight):
 class Scraper:
     GOTO_TIMEOUT_MS = 60_000
 
-    def scrape_fights_for_action(self, action):
-        all_changes = []
-        if action == 'live':
-            now = datetime.now(pytz.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-            next_event = Event.objects.filter(date__gte=now).order_by('date').first()
-            if next_event and self.is_today_in_eastern(next_event.date):
-                print(f"[live action] Scheduling scrape_until_complete for event {next_event.id}")
-                from .scheduler import schedule_event_scraping
-                schedule_event_scraping(next_event.id)
-            # rescrape incomplete past events
-            scraped_events = []
-            incomplete_past_fights = Event.objects.filter(complete=False, date__lt=timezone.now())
-            for event in incomplete_past_fights:
-                result = self.scrape_fights_from_url(event.url)
-                if result:
-                    ev, changes = result
-                    if ev not in scraped_events:
-                        scraped_events.append(ev)
-                    all_changes.extend(changes)
-            return scraped_events, all_changes
+    def scrape(self):
+        events = []
+        changes = []
+        seen = set()
 
-        html_content = self.get_html_content('https://www.ufc.com/events', wait_after_ms=200)
-        soup = BeautifulSoup(html_content, "html.parser")
-        all_fight_divs = soup.select(".c-card-event--result")
-        fight_divs = list()
+        def scrape_url(url):
+            if not url or url in seen:
+                return
+            seen.add(url)
+            result = self.scrape_fights_from_url(url)
+            if not result:
+                return
+            event, event_changes = result
+            events.append(event)
+            changes.extend(event_changes)
 
-        if action == 'upcoming':
-            fight_divs = all_fight_divs[:2]
+        html = self.get_html_content('https://www.ufc.com/events', wait_after_ms=200)
+        soup = BeautifulSoup(html, "html.parser")
+        cards = soup.select(".c-card-event--result")
+        if cards:
+            link = cards[0].find("a")
+            if link and link.get("href"):
+                scrape_url("https://www.ufc.com" + link["href"])
 
-        elif action == 'past':
-            for fight_div in all_fight_divs:
-                date_div = fight_div.find("div", "c-card-event--result__date")
-                main_card_date = date_div.get("data-main-card")
-                if self.parse_event_date(main_card_date) < timezone.now():
-                    fight_divs.append(fight_div)
-                    break
+        for event in Event.objects.exclude(complete=True):
+            scrape_url(event.url)
 
-        # scrape fights from web page
-        scraped_urls = list()
-        scraped_events = list()
-        for fight in fight_divs:
-            a_tag = fight.find("a")
-            if a_tag and "href" in a_tag.attrs:
-                fight_url = "https://www.ufc.com" + a_tag["href"]
-                print(f'fight_url = {fight_url}')
-                result = self.scrape_fights_from_url(fight_url)
-                scraped_urls.append(fight_url)
-                if result:
-                    ev, changes = result
-                    scraped_events.append(ev)
-                    all_changes.extend(changes)
-
-        # rescrape incomplete past fights
-        incomplete_past_fights = Event.objects.filter(complete=False, date__lt=timezone.now())
-        for fight in incomplete_past_fights:
-            if fight.url not in scraped_urls:
-                result = self.scrape_fights_from_url(fight.url)
-                if result:
-                    ev, changes = result
-                    if ev not in scraped_events:
-                        scraped_events.append(ev)
-                    all_changes.extend(changes)
-
-        return scraped_events, all_changes
+        return events, changes
 
     def scrape_fights_from_url(self, url):
         print(f"[scraper.scrape_fights_from_url] url={url}.")
@@ -252,12 +216,6 @@ class Scraper:
             html_content = page.content()
             browser.close()
         return html_content
-
-    def is_today_in_eastern(self, event_dt_utc):
-        eastern = pytz.timezone('US/Eastern')
-        now_et = datetime.now(eastern).date()
-        event_et_date = event_dt_utc.astimezone(eastern).date()
-        return event_et_date == now_et
 
     def normalize_name(self, name):
         return unidecode(name)
